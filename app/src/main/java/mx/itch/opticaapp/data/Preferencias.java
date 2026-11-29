@@ -26,6 +26,7 @@ public final class Preferencias {
     private static final String FUENTE = "fuente";
     private static final String SIN_IMAGENES = "sin_imagenes";
     private static final String TEXTO_GRANDE = "texto_grande";
+    private static final String IMPRESORA_MXW = "impresora_mxw";
     private static final String NOMBRE_FONDO = "fondo.jpg";
 
     private Preferencias() {
@@ -118,6 +119,16 @@ public final class Preferencias {
         Configuration config = new Configuration(base.getResources().getConfiguration());
         config.fontScale = config.fontScale * 1.3f;
         return base.createConfigurationContext(config);
+    }
+
+    // ---------- Última MXW-W5 que aceptó un ticket en este teléfono ----------
+
+    public static String getImpresoraMxw(Context c) {
+        return prefs(c).getString(IMPRESORA_MXW, "");
+    }
+
+    public static void guardarImpresoraMxw(Context c, String direccion) {
+        prefs(c).edit().putString(IMPRESORA_MXW, direccion).apply();
     }
 
     // ---------- Fondo de pantalla: se guarda una copia de la imagen en la app ----------

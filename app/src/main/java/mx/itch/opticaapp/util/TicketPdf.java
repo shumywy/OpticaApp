@@ -3,9 +3,11 @@ package mx.itch.opticaapp.util;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Paint;
+import android.graphics.Picture;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.pdf.PdfDocument;
@@ -26,33 +28,24 @@ import mx.itch.opticaapp.model.ItemVenta;
 import mx.itch.opticaapp.model.Optica;
 import mx.itch.opticaapp.model.Venta;
 
-/**
- * Ticket de venta para impresora térmica de 58 mm, en PDF y solo en negro.
- * El largo de la hoja depende de cuántos renglones lleve: primero se "dibuja" sin lienzo para
- * medir la altura y después se dibuja de verdad en una página de ese tamaño.
- */
+/** Diseño único del ticket en puntos del cabezal, con salida PDF para rollo de 58 mm. */
 public final class TicketPdf {
 
-    /** 58 mm en puntos (1 punto = 1/72 de pulgada). */
-    public static final int ANCHO = 164;
-    /** Las térmicas de 58 mm imprimen unos 48 mm al centro; esto deja ese espacio libre. */
-    private static final float MARGEN_X = 12;
-    private static final float MARGEN_Y = 14;
+    public static final int ANCHO_TERMICO = 384;
+    private static final int ANCHO_PDF = 164;
+    private static final float ESCALA_PDF = 48f * 72f / (25.4f * ANCHO_TERMICO);
+    private static final float MARGEN = 12;
+    private static final float DERECHA = ANCHO_TERMICO - MARGEN;
+    private static final float CUERPO = 20;
+    private static final float CHICA = 17;
+    private static final float ESPACIO_COLUMNAS = 8;
 
-    private static final int NEGRO = 0xFF000000;
-    private static final int BLANCO = 0xFFFFFFFF;
-
-    private static final Typeface MONO = Typeface.MONOSPACE;
-    private static final Typeface MONO_NEGRITA = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD);
-    private static final Typeface SANS_NEGRITA = Typeface.DEFAULT_BOLD;
-
-    private static final float CUERPO = 7f;
-    private static final float CHICA = 6.3f;
+    private static final Typeface NEGRITA = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD);
+    private static final Locale MX = Locale.forLanguageTag("es-MX");
 
     private TicketPdf() {
     }
 
-    /** Resultado: el archivo y el alto de la hoja (lo pide la impresión para el tamaño de papel). */
     public static final class Archivo {
         public final File pdf;
         public final float altoPuntos;
@@ -63,318 +56,362 @@ public final class TicketPdf {
         }
     }
 
-    public static Archivo crear(Context context, Optica optica, Venta v) throws IOException {
-        Bitmap logo = Imagenes.decodificar(optica.logoUrl);
-        BitMatrix qr = v.tieneSeguimiento() ? Qr.matriz(Seguimientos.url(v.seguimiento)) : null;
+    /** Medidas y contenido compartidos por la vista previa, el PDF y la impresión directa. */
+    public static final class Diseno {
+        public final int alto;
+        public final String descripcion;
+        private final Optica optica;
+        private final Venta venta;
+        @Nullable private final Bitmap logo;
+        @Nullable private final BitMatrix qr;
 
-        // 1) Medir
-        Lienzo medida = new Lienzo(null);
-        contenido(medida, optica, v, logo, qr);
-        float alto = (float) Math.ceil(medida.y + MARGEN_Y);
+        public Diseno(Optica optica, Venta venta) {
+            this.optica = optica;
+            this.venta = venta;
+            logo = Imagenes.decodificar(optica.logoUrl);
+            qr = venta.tieneSeguimiento() ? Qr.matriz(Seguimientos.url(venta.seguimiento)) : null;
+            Lienzo medida = new Lienzo(null);
+            contenido(medida, optica, venta, logo, qr);
+            alto = (int) Math.ceil(medida.y + 22);
+            descripcion = medida.descripcion.toString();
+        }
 
-        // 2) Dibujar en una hoja de 58 mm × alto
-        PdfDocument documento = new PdfDocument();
-        PdfDocument.PageInfo info = new PdfDocument.PageInfo.Builder(ANCHO, (int) alto, 1).create();
-        PdfDocument.Page pagina = documento.startPage(info);
-        Canvas canvas = pagina.getCanvas();
-        canvas.drawColor(BLANCO);
-        contenido(new Lienzo(canvas), optica, v, logo, qr);
-        documento.finishPage(pagina);
+        public void dibujar(Canvas canvas) {
+            contenido(new Lienzo(canvas), optica, venta, logo, qr);
+        }
 
+        public byte[] rasterizar() throws IOException, InterruptedException {
+            int filas = Math.max(90, alto);
+            if (filas > 0xFFFF) throw new IOException("El ticket es demasiado largo para la MXW-W5.");
+            int bytesPorFila = ANCHO_TERMICO / 8;
+            byte[] raster = new byte[filas * bytesPorFila];
+            Picture papel = new Picture();
+            try {
+                dibujar(papel.beginRecording(ANCHO_TERMICO, alto));
+            } finally {
+                papel.endRecording();
+            }
+
+            Bitmap franja = Bitmap.createBitmap(ANCHO_TERMICO, Math.min(256, alto), Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(franja);
+            int[] fila = new int[ANCHO_TERMICO];
+            try {
+                for (int inicio = 0; inicio < alto; inicio += franja.getHeight()) {
+                    if (Thread.interrupted()) throw new InterruptedException();
+                    franja.eraseColor(Color.WHITE);
+                    int guardado = canvas.save();
+                    canvas.translate(0, -inicio);
+                    canvas.drawPicture(papel);
+                    canvas.restoreToCount(guardado);
+                    int altoFranja = Math.min(franja.getHeight(), alto - inicio);
+                    for (int y = 0; y < altoFranja; y++) {
+                        franja.getPixels(fila, 0, ANCHO_TERMICO, 0, y, ANCHO_TERMICO, 1);
+                        int desplazamiento = (inicio + y) * bytesPorFila;
+                        for (int x = 0; x < ANCHO_TERMICO; x++) {
+                            int color = fila[x];
+                            int brillo = 299 * Color.red(color) + 587 * Color.green(color) + 114 * Color.blue(color);
+                            if (brillo < 140_000) raster[desplazamiento + x / 8] |= (byte) (1 << (x % 8));
+                        }
+                    }
+                }
+            } finally {
+                franja.recycle();
+            }
+            return raster;
+        }
+    }
+
+    public static Archivo crear(Context context, Diseno diseno) throws IOException {
+        int alto = (int) Math.ceil(diseno.alto * ESCALA_PDF);
         File carpeta = new File(context.getCacheDir(), "pdf");
-        if (!carpeta.exists()) carpeta.mkdirs();
-        String folio = v.folio != null ? v.folio : String.valueOf(System.currentTimeMillis());
+        if (!carpeta.isDirectory() && !carpeta.mkdirs()) {
+            throw new IOException("No se pudo preparar la carpeta de tickets.");
+        }
+        String folio = diseno.venta.folio == null ? String.valueOf(System.currentTimeMillis()) : diseno.venta.folio;
         File archivo = new File(carpeta, "ticket_" + folio.replaceAll("[^A-Za-z0-9-]", "") + ".pdf");
-        try (FileOutputStream salida = new FileOutputStream(archivo)) {
-            documento.writeTo(salida);
+        PdfDocument documento = new PdfDocument();
+        try {
+            PdfDocument.Page pagina = documento.startPage(new PdfDocument.PageInfo.Builder(ANCHO_PDF, alto, 1).create());
+            Canvas canvas = pagina.getCanvas();
+            canvas.drawColor(Color.WHITE);
+            canvas.translate((ANCHO_PDF - ANCHO_TERMICO * ESCALA_PDF) / 2, 0);
+            canvas.scale(ESCALA_PDF, ESCALA_PDF);
+            diseno.dibujar(canvas);
+            documento.finishPage(pagina);
+            try (FileOutputStream salida = new FileOutputStream(archivo)) {
+                documento.writeTo(salida);
+            }
         } finally {
             documento.close();
         }
         return new Archivo(archivo, alto);
     }
 
-    /** Todo el ticket, de arriba abajo. Se llama dos veces: para medir y para dibujar. */
     private static void contenido(Lienzo l, Optica o, Venta v, @Nullable Bitmap logo, @Nullable BitMatrix qr) {
-        // ----- Encabezado de la óptica -----
         l.logo(logo);
-        l.fuente(SANS_NEGRITA, 10f);
-        l.texto(texto(o.nombre).toUpperCase(Locale.forLanguageTag("es-MX")), Paint.Align.CENTER);
-        l.fuente(MONO, CHICA);
-        if (!vacio(o.direccion)) l.texto(o.direccion.trim(), Paint.Align.CENTER);
-        if (!vacio(o.estado)) l.texto(o.estado.trim(), Paint.Align.CENTER);
-        if (!vacio(o.telefono)) l.texto("Tel. " + Formato.telefono(o.telefono), Paint.Align.CENTER);
-        l.punteada();
+        l.fuente(Typeface.DEFAULT_BOLD, 30);
+        String nombre = texto(o.nombre);
+        l.centro(nombre.isEmpty() ? "ÓPTICA" : nombre.toUpperCase(MX));
+        l.fuente(NEGRITA, CUERPO);
+        if (!texto(o.direccion).isEmpty()) l.centro(texto(o.direccion));
+        if (!texto(o.estado).isEmpty()) l.centro(texto(o.estado));
+        if (!texto(o.telefono).isEmpty()) l.centro("TEL. " + Formato.telefono(o.telefono));
 
-        // ----- Datos de la venta -----
-        l.fuente(SANS_NEGRITA, 8f);
-        l.texto("TICKET DE VENTA", Paint.Align.CENTER);
-        l.espacio(2);
-        l.fuente(MONO, CUERPO);
-        l.par("Folio", texto(v.folio), MONO_NEGRITA);
-        l.par("Fecha", Fechas.conHora(v.fecha), null);
-        if (!vacio(v.vendedorNombre)) l.par("Atendió", v.vendedorNombre, null);
-        l.par("Cliente", Formato.nombreCorto(v.pacienteNombre), null);
-        l.punteada();
+        l.separador(false);
+        l.derecha(Fechas.conHora(v.fecha));
+        l.par("TICKET", texto(v.folio));
+        if (!texto(v.vendedorNombre).isEmpty()) l.par("ATENDIÓ", texto(v.vendedorNombre));
+        String cliente = texto(v.pacienteNombre);
+        l.par("CLIENTE", cliente.isEmpty() ? "Público general" : cliente);
+        l.y += 10;
 
-        // ----- Productos -----
-        l.fuente(MONO_NEGRITA, CHICA);
-        l.par("CANT DESCRIPCIÓN", "IMPORTE", null);
-        l.espacio(2);
-        l.fuente(MONO, CUERPO);
-        for (ItemVenta i : v.items) {
-            l.texto(i.cantidad + "  " + texto(i.nombre), Paint.Align.LEFT);
-            l.par("   " + i.cantidad + " × " + Formato.moneda(i.precio), Formato.moneda(i.subtotal()), null);
-            l.espacio(2);
-        }
-        l.punteada();
-
-        // ----- Totales y pago -----
-        l.fuente(SANS_NEGRITA, 9.5f);
-        l.par("TOTAL", Formato.moneda(v.total), MONO_NEGRITA);
-        l.espacio(2);
-        l.fuente(MONO, CUERPO);
-        l.par("Pago", texto(v.metodoPago), null);
+        l.productos(v.items);
+        l.separador(false);
+        l.fuente(NEGRITA, 27);
+        l.par("TOTAL", Formato.moneda(v.total));
+        l.fuente(NEGRITA, CUERPO);
+        String pago = texto(v.metodoPago);
+        if (!pago.isEmpty()) l.par("FORMA DE PAGO", pago);
+        l.par(v.saldo > 0 ? "ANTICIPO" : "PAGADO", Formato.moneda(v.anticipo));
         if (v.recibido > 0) {
-            l.par("Recibido", Formato.moneda(v.recibido), null);
-            l.par("Cambio", Formato.moneda(v.cambio), null);
+            l.par("PAGÓ CON", Formato.moneda(v.recibido));
+            l.par("CAMBIO", Formato.moneda(v.cambio));
         }
         if (v.saldo > 0) {
-            l.par("Anticipo", Formato.moneda(v.anticipo), null);
-            l.espacio(4);
-            l.banda("SALDO PENDIENTE", Formato.moneda(v.saldo));
-        } else {
-            l.par("Pagado", Formato.moneda(v.anticipo), MONO_NEGRITA);
+            l.fuente(NEGRITA, 19);
+            l.par("SALDO PENDIENTE", Formato.moneda(v.saldo));
         }
 
-        // ----- Orden de laboratorio -----
-        if (v.tieneOrden()) {
-            l.punteada();
-            l.fuente(MONO_NEGRITA, CUERPO);
-            l.texto("ORDEN DE LABORATORIO " + v.ordenFolio, Paint.Align.LEFT);
-            l.fuente(MONO, CUERPO);
-            if (!vacio(v.ordenDescripcion)) l.texto("Trabajo: " + v.ordenDescripcion, Paint.Align.LEFT);
-            if (v.fechaEntrega != null) l.texto("Entrega estimada: " + Fechas.corta(v.fechaEntrega), Paint.Align.LEFT);
-            l.texto("Presente este ticket para recoger sus lentes.", Paint.Align.LEFT);
+        if (v.tieneOrden() || qr != null) {
+            l.separador(false);
+            l.fuente(NEGRITA, CUERPO);
+            if (v.tieneOrden()) {
+                l.par("ORDEN", texto(v.ordenFolio));
+                if (!texto(v.ordenDescripcion).isEmpty()) l.izquierda("Trabajo: " + texto(v.ordenDescripcion));
+                if (v.fechaEntrega != null) l.par("ENTREGA EST.", Fechas.corta(v.fechaEntrega));
+                l.izquierda("Presenta este ticket para recoger tus lentes.");
+            }
+            if (qr != null) {
+                l.qr(qr);
+                l.fuente(NEGRITA, CHICA);
+                l.centro(v.tieneOrden()
+                        ? (v.saldo > 0 ? "Consulta tu orden y tu saldo" : "Consulta el estado de tu orden")
+                        : "Consulta tu saldo");
+            }
         }
 
-        // ----- QR de seguimiento -----
-        if (qr != null) {
-            l.espacio(6);
-            String leyenda = v.tieneOrden()
-                    ? "Escanee para ver el estado de su pedido" + (v.saldo > 0 ? " y su saldo." : ".")
-                    : "Escanee para consultar su saldo.";
-            l.qr(qr, 62, leyenda + " Folio " + texto(v.folio));
-        }
-
-        // ----- Pie -----
-        l.punteada();
-        l.fuente(SANS_NEGRITA, 8f);
-        l.texto("¡Gracias por su compra!", Paint.Align.CENTER);
-        l.fuente(MONO, CHICA);
-        l.texto("Conserve este ticket para cualquier aclaración.", Paint.Align.CENTER);
-        l.texto("Este comprobante no es una factura.", Paint.Align.CENTER);
-    }
-
-    private static boolean vacio(@Nullable String s) {
-        return s == null || s.trim().isEmpty();
+        l.separador(false);
+        l.fuente(NEGRITA, 19);
+        l.centro("GRACIAS POR TU COMPRA");
+        l.fuente(NEGRITA, CHICA);
+        l.centro("Este comprobante no es una factura.");
     }
 
     private static String texto(@Nullable String s) {
         return s == null ? "" : s.trim();
     }
 
-    /**
-     * Cursor que baja por la hoja. Con canvas null solo mide (avanza "y" sin dibujar).
-     * Todas las medidas son en puntos.
-     */
     private static final class Lienzo {
-        @Nullable
-        final Canvas c;
-        final float x0 = MARGEN_X;
-        final float x1 = ANCHO - MARGEN_X;
-        float y = MARGEN_Y;
-        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        @Nullable private final Canvas canvas;
+        private final Paint tinta = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final StringBuilder descripcion = new StringBuilder();
+        private float y = 18;
 
-        Lienzo(@Nullable Canvas c) {
-            this.c = c;
-            p.setColor(NEGRO);
-        }
-
-        float ancho() {
-            return x1 - x0;
+        Lienzo(@Nullable Canvas canvas) {
+            this.canvas = canvas;
+            tinta.setColor(Color.BLACK);
         }
 
         void fuente(Typeface tipo, float tamano) {
-            p.setTypeface(tipo);
-            p.setTextSize(tamano);
+            tinta.setTypeface(tipo);
+            tinta.setTextSize(tamano);
         }
 
-        void espacio(float puntos) {
-            y += puntos;
+        private float ancho() {
+            return DERECHA - MARGEN;
         }
 
-        /** Avanza un renglón y devuelve la línea base donde va el texto. */
-        private float renglon() {
-            float base = y + p.getTextSize();
-            y = base + p.getTextSize() * 0.38f;
-            return base;
+        private float avance() {
+            return (float) Math.ceil(tinta.getTextSize() * 1.36f);
         }
 
-        /** Texto partido por palabras para que quepa en el ancho. */
-        void texto(String s, Paint.Align alineacion) {
-            for (String linea : envolver(s, ancho())) {
-                float base = renglon();
-                if (c == null) continue;
-                p.setTextAlign(alineacion);
-                float x = alineacion == Paint.Align.CENTER ? (x0 + x1) / 2
-                        : alineacion == Paint.Align.RIGHT ? x1 : x0;
-                c.drawText(linea, x, base, p);
-            }
-            p.setTextAlign(Paint.Align.LEFT);
+        private void dibujar(String texto, float x, float base, Paint.Align align) {
+            if (canvas == null) return;
+            tinta.setTextAlign(align);
+            canvas.drawText(texto, x, base, tinta);
         }
 
-        /** "Etiqueta ........ valor": la etiqueta a la izquierda y el valor pegado a la derecha. */
-        void par(String etiqueta, String valor, @Nullable Typeface tipoValor) {
-            Typeface tipoEtiqueta = p.getTypeface();
-            Typeface tipo = tipoValor != null ? tipoValor : tipoEtiqueta;
-            float disponible = ancho() - p.measureText(etiqueta) - 6;
-            // Si la etiqueta ocupa casi todo el renglón, el valor se pasa al renglón de abajo
-            boolean abajo = disponible < ancho() / 3;
-            p.setTypeface(tipo);
-            List<String> lineas = envolver(valor, abajo ? ancho() : disponible);
-            p.setTypeface(tipoEtiqueta);
+        private void anotar(String texto) {
+            if (canvas == null && !texto.isEmpty()) descripcion.append(texto).append('\n');
+        }
 
-            float base = renglon();
-            if (c != null) c.drawText(etiqueta, x0, base, p);
-            for (int i = 0; i < lineas.size(); i++) {
-                if (i > 0 || abajo) base = renglon();
-                if (c == null) continue;
-                p.setTypeface(tipo);
-                p.setTextAlign(Paint.Align.RIGHT);
-                c.drawText(lineas.get(i), x1, base, p);
-                p.setTextAlign(Paint.Align.LEFT);
-                p.setTypeface(tipoEtiqueta);
+        void izquierda(String texto) {
+            bloque(texto, MARGEN, Paint.Align.LEFT);
+        }
+
+        void centro(String texto) {
+            bloque(texto, ANCHO_TERMICO / 2f, Paint.Align.CENTER);
+        }
+
+        void derecha(String texto) {
+            bloque(texto, DERECHA, Paint.Align.RIGHT);
+        }
+
+        private void bloque(String texto, float x, Paint.Align align) {
+            anotar(texto);
+            for (String linea : envolver(texto, ancho())) {
+                dibujar(linea, x, y + tinta.getTextSize(), align);
+                y += avance();
             }
         }
 
-        /** Línea punteada de lado a lado, con aire arriba y abajo. */
-        void punteada() {
-            y += 5;
-            if (c != null) {
-                Paint trazo = new Paint(Paint.ANTI_ALIAS_FLAG);
-                trazo.setColor(NEGRO);
-                trazo.setStrokeWidth(0.8f);
-                for (float x = x0; x < x1; x += 4) {
-                    c.drawLine(x, y, Math.min(x + 2, x1), y, trazo);
-                }
-            }
-            y += 4;
-        }
-
-        /** Franja negra con letras blancas (saldo pendiente): se nota aunque el ticket se decolore. */
-        void banda(String etiqueta, String valor) {
-            float tamano = 7.5f;
-            float alto = tamano * 2.1f;
-            if (c != null) {
-                Paint fondo = new Paint();
-                fondo.setColor(NEGRO);
-                c.drawRect(x0 - 3, y, x1 + 3, y + alto, fondo);
-                Paint letra = new Paint(Paint.ANTI_ALIAS_FLAG);
-                letra.setColor(BLANCO);
-                letra.setTypeface(MONO_NEGRITA);
-                letra.setTextSize(tamano);
-                float base = y + alto / 2 + tamano * 0.35f;
-                c.drawText(etiqueta, x0 + 2, base, letra);
-                letra.setTextAlign(Paint.Align.RIGHT);
-                c.drawText(valor, x1 - 2, base, letra);
-            }
-            y += alto;
-        }
-
-        /** Logotipo de la óptica en gris (la térmica solo imprime negro); sin logo, unos lentes. */
-        void logo(@Nullable Bitmap logo) {
-            if (logo != null && logo.getWidth() > 0 && logo.getHeight() > 0) {
-                float escala = Math.min(90f / logo.getWidth(), 34f / logo.getHeight());
-                float w = logo.getWidth() * escala;
-                float h = logo.getHeight() * escala;
-                if (c != null) {
-                    float x = (x0 + x1 - w) / 2;
-                    ColorMatrix gris = new ColorMatrix();
-                    gris.setSaturation(0);
-                    Paint pintura = new Paint(Paint.FILTER_BITMAP_FLAG);
-                    pintura.setColorFilter(new ColorMatrixColorFilter(gris));
-                    c.drawBitmap(logo, null, new RectF(x, y, x + w, y + h), pintura);
-                }
-                y += h + 4;
+        void par(String etiqueta, String valor) {
+            float disponible = ancho() - tinta.measureText(etiqueta) - 14;
+            if (disponible < Math.min(tinta.measureText(valor), ancho() / 2)) {
+                izquierda(etiqueta);
+                derecha(valor);
                 return;
             }
-            float cx = (x0 + x1) / 2;
-            float cy = y + 9;
-            if (c != null) {
-                Paint trazo = new Paint(Paint.ANTI_ALIAS_FLAG);
-                trazo.setColor(NEGRO);
-                trazo.setStyle(Paint.Style.STROKE);
-                trazo.setStrokeWidth(1.3f);
-                trazo.setStrokeCap(Paint.Cap.ROUND);
-                c.drawCircle(cx - 8, cy, 5.5f, trazo);
-                c.drawCircle(cx + 8, cy, 5.5f, trazo);
-                c.drawLine(cx - 2.5f, cy, cx + 2.5f, cy, trazo);
-                c.drawLine(cx - 13.5f, cy - 0.5f, cx - 16, cy - 7, trazo);
-                c.drawLine(cx + 13.5f, cy - 0.5f, cx + 16, cy - 7, trazo);
+            anotar(etiqueta + ": " + valor);
+            dibujar(etiqueta, MARGEN, y + tinta.getTextSize(), Paint.Align.LEFT);
+            for (String linea : envolver(valor, disponible)) {
+                dibujar(linea, DERECHA, y + tinta.getTextSize(), Paint.Align.RIGHT);
+                y += avance();
             }
-            y += 19;
         }
 
-        /** QR a la izquierda y su leyenda a la derecha. */
-        void qr(BitMatrix matriz, float lado, String leyenda) {
-            float inicio = y;
-            float xTexto = x0 + lado + 7;
-            fuente(MONO, CHICA);
-            List<String> lineas = envolver(leyenda, x1 - xTexto);
-            float altoTexto = lineas.size() * p.getTextSize() * 1.38f;
-            float yTexto = inicio + Math.max(0, (lado - altoTexto) / 2);
-            if (c != null) {
-                Qr.dibujar(c, matriz, x0, inicio, lado, NEGRO);
-                float yy = yTexto;
-                for (String linea : lineas) {
-                    float base = yy + p.getTextSize();
-                    c.drawText(linea, xTexto, base, p);
-                    yy = base + p.getTextSize() * 0.38f;
+        void productos(@Nullable List<ItemVenta> todos) {
+            fuente(NEGRITA, CHICA);
+            float cant = tinta.measureText("CANT");
+            float precio = tinta.measureText("PRECIO");
+            float importe = tinta.measureText("IMPORTE");
+            float encabezadoDescripcion = tinta.measureText("DESCRIPCIÓN");
+            long unidades = 0;
+
+            fuente(NEGRITA, CUERPO);
+            if (todos != null) {
+                for (ItemVenta item : todos) {
+                    if (item == null) continue;
+                    cant = Math.max(cant, tinta.measureText(String.valueOf(item.cantidad)));
+                    precio = Math.max(precio, tinta.measureText(Formato.moneda(item.precio)));
+                    importe = Math.max(importe, tinta.measureText(Formato.moneda(item.subtotal())));
+                    unidades += item.cantidad;
                 }
             }
-            y = inicio + Math.max(lado, altoTexto);
+
+            float nombreX = MARGEN + cant + ESPACIO_COLUMNAS;
+            float precioX = DERECHA - importe - ESPACIO_COLUMNAS;
+            float nombreAncho = precioX - precio - ESPACIO_COLUMNAS - nombreX;
+            boolean cifrasEnLinea = nombreX <= precioX - precio;
+            boolean encabezadoEnLinea = nombreAncho >= encabezadoDescripcion;
+            fuente(NEGRITA, CHICA);
+            float base = y + CHICA;
+            if (cifrasEnLinea) {
+                dibujar("CANT", MARGEN, base, Paint.Align.LEFT);
+                if (encabezadoEnLinea) dibujar("DESCRIPCIÓN", nombreX, base, Paint.Align.LEFT);
+                dibujar("PRECIO", precioX, base, Paint.Align.RIGHT);
+                dibujar("IMPORTE", DERECHA, base, Paint.Align.RIGHT);
+                y += avance();
+            } else {
+                izquierda("CANTIDAD Y DESCRIPCIÓN");
+            }
+            separador(true);
+
+            fuente(NEGRITA, CUERPO);
+            if (todos != null) {
+                for (ItemVenta item : todos) {
+                    if (item == null) continue;
+                    String nombre = texto(item.nombre);
+                    String cantidad = String.valueOf(item.cantidad);
+                    String unitario = Formato.moneda(item.precio);
+                    String total = Formato.moneda(item.subtotal());
+                    if (cifrasEnLinea) {
+                        anotar(cantidad + " " + nombre + ". Precio " + unitario + ". Importe " + total);
+                        base = y + CUERPO;
+                        dibujar(cantidad, MARGEN, base, Paint.Align.LEFT);
+                        dibujar(unitario, precioX, base, Paint.Align.RIGHT);
+                        dibujar(total, DERECHA, base, Paint.Align.RIGHT);
+                        if (encabezadoEnLinea && tinta.measureText(nombre) <= nombreAncho) {
+                            dibujar(nombre, nombreX, base, Paint.Align.LEFT);
+                            y += avance();
+                        } else {
+                            y += avance();
+                            for (String linea : envolver(nombre, ancho())) {
+                                dibujar(linea, MARGEN, y + CUERPO, Paint.Align.LEFT);
+                                y += avance();
+                            }
+                        }
+                    } else {
+                        izquierda(cantidad + " × " + nombre);
+                        par("PRECIO", unitario);
+                        par("IMPORTE", total);
+                    }
+                    y += 5;
+                }
+            }
+            fuente(NEGRITA, CHICA);
+            y += 8;
+            par("ARTÍCULOS", String.valueOf(unidades));
         }
 
-        /** Parte el texto en renglones que quepan en "ancho" (por palabras; si una no cabe, la corta). */
-        List<String> envolver(String texto, float ancho) {
-            List<String> lineas = new ArrayList<>();
-            if (texto == null || texto.isEmpty()) {
-                lineas.add("");
-                return lineas;
+        void separador(boolean fuerte) {
+            y += fuerte ? 5 : 12;
+            if (canvas != null) {
+                for (float x = MARGEN; x < DERECHA; x += 12) {
+                    canvas.drawRect(x, y, Math.min(x + 8, DERECHA), y + (fuerte ? 2 : 1), tinta);
+                }
             }
-            StringBuilder actual = new StringBuilder();
+            y += fuerte ? 9 : 13;
+        }
+
+        void logo(@Nullable Bitmap logo) {
+            if (logo == null) return;
+            float escala = Math.min(124f / logo.getWidth(), 64f / logo.getHeight());
+            float ancho = logo.getWidth() * escala;
+            float alto = logo.getHeight() * escala;
+            if (canvas != null) {
+                float x = (ANCHO_TERMICO - ancho) / 2f;
+                Paint pintura = new Paint(Paint.FILTER_BITMAP_FLAG);
+                ColorMatrix gris = new ColorMatrix();
+                gris.setSaturation(0);
+                pintura.setColorFilter(new ColorMatrixColorFilter(gris));
+                canvas.drawBitmap(logo, null, new RectF(x, y, x + ancho, y + alto), pintura);
+            }
+            y += alto + 8;
+        }
+
+        void qr(BitMatrix matriz) {
+            int modulos = matriz.getWidth();
+            int pixel = Math.max(1, 176 / (modulos + 8));
+            int lado = modulos * pixel;
+            float arriba = (float) Math.ceil(y) + 4 * pixel;
+            if (canvas != null) Qr.dibujar(canvas, matriz, (ANCHO_TERMICO - lado) / 2, arriba, lado, Color.BLACK);
+            y = arriba + lado + 4 * pixel;
+        }
+
+        private List<String> envolver(String texto, float espacio) {
+            List<String> lineas = new ArrayList<>();
+            String actual = "";
             for (String palabra : texto.split("\\s+")) {
-                String prueba = actual.length() == 0 ? palabra : actual + " " + palabra;
-                if (p.measureText(prueba) <= ancho) {
-                    actual.setLength(0);
-                    actual.append(prueba);
+                String prueba = actual.isEmpty() ? palabra : actual + " " + palabra;
+                if (tinta.measureText(prueba) <= espacio) {
+                    actual = prueba;
                     continue;
                 }
-                if (actual.length() > 0) {
-                    lineas.add(actual.toString());
-                    actual.setLength(0);
+                if (!actual.isEmpty()) lineas.add(actual);
+                while (!palabra.isEmpty() && tinta.measureText(palabra) > espacio) {
+                    int caben = tinta.breakText(palabra, true, espacio, null);
+                    if (caben == 0 || (caben < palabra.length() && Character.isLowSurrogate(palabra.charAt(caben)))) {
+                        caben = caben > 1 ? caben - 1 : Character.charCount(palabra.codePointAt(0));
+                    }
+                    lineas.add(palabra.substring(0, caben));
+                    palabra = palabra.substring(caben);
                 }
-                // Palabra más larga que el renglón: se corta en pedazos
-                String resto = palabra;
-                while (p.measureText(resto) > ancho) {
-                    int caben = Math.max(1, p.breakText(resto, true, ancho, null));
-                    lineas.add(resto.substring(0, caben));
-                    resto = resto.substring(caben);
-                }
-                actual.append(resto);
+                actual = palabra;
             }
-            if (actual.length() > 0) lineas.add(actual.toString());
+            if (!actual.isEmpty() || lineas.isEmpty()) lineas.add(actual);
             return lineas;
         }
     }
 }
+

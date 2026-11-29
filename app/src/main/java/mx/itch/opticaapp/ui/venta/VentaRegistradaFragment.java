@@ -1,29 +1,38 @@
 package mx.itch.opticaapp.ui.venta;
 
+import android.Manifest;
+import android.bluetooth.BluetoothDevice;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
-import android.graphics.Bitmap;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
-import android.util.TypedValue;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
-import androidx.annotation.AttrRes;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.appcompat.app.AlertDialog;
+import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import androidx.core.os.BundleCompat;
-import androidx.core.widget.ImageViewCompat;
 import androidx.fragment.app.Fragment;
 import androidx.navigation.fragment.NavHostFragment;
+
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -31,26 +40,29 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.text.SimpleDateFormat;
+import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.function.Consumer;
 
 import mx.itch.opticaapp.R;
+import mx.itch.opticaapp.data.Preferencias;
 import mx.itch.opticaapp.data.Seguimientos;
 import mx.itch.opticaapp.data.Sesion;
 import mx.itch.opticaapp.databinding.FragmentVentaRegistradaBinding;
-import mx.itch.opticaapp.databinding.ItemTicketRenglonBinding;
 import mx.itch.opticaapp.model.Documento;
-import mx.itch.opticaapp.model.ItemVenta;
-import mx.itch.opticaapp.model.Optica;
 import mx.itch.opticaapp.model.Venta;
 import mx.itch.opticaapp.util.Animaciones;
 import mx.itch.opticaapp.util.Aviso;
 import mx.itch.opticaapp.util.Documentos;
 import mx.itch.opticaapp.util.Formato;
 import mx.itch.opticaapp.util.HojaOpciones;
-import mx.itch.opticaapp.util.Imagenes;
 import mx.itch.opticaapp.util.Impresion;
+import mx.itch.opticaapp.util.ImpresoraMxw;
 import mx.itch.opticaapp.util.Pdf;
-import mx.itch.opticaapp.util.Qr;
 import mx.itch.opticaapp.util.TicketPdf;
 
 /**
@@ -68,15 +80,41 @@ public class VentaRegistradaFragment extends Fragment {
 
     private static final Locale MX = Locale.forLanguageTag("es-MX");
 
+    private static final ExecutorService HILO_IMPRESION = Executors.newSingleThreadExecutor();
+    private final Handler principal = new Handler(Looper.getMainLooper());
+    private Future<?> trabajoImpresora;
+
     private FragmentVentaRegistradaBinding binding;
     private Venta venta;
     private String telefono;
     @Nullable
     private TicketPdf.Archivo ticket;
+    private TicketPdf.Diseno disenoTicket;
 
     /** "Guardar PDF": Android pregunta dónde (Descargas, Drive...) sin pedir permisos. */
     private final ActivityResultLauncher<String> guardar = registerForActivityResult(
             new ActivityResultContracts.CreateDocument("application/pdf"), this::guardarEn);
+
+    private final ActivityResultLauncher<String[]> permisosImpresora = registerForActivityResult(
+            new ActivityResultContracts.RequestMultiplePermissions(), resultado -> {
+                if (binding == null) return;
+                if (tienePermisosImpresora()) buscarImpresoras();
+                else mensaje("Para imprimir por Bluetooth, concede el permiso que solicita Android.");
+            });
+
+    private final ActivityResultLauncher<String> permisoConexionImpresora = registerForActivityResult(
+            new ActivityResultContracts.RequestPermission(), concedido -> {
+                if (binding == null) return;
+                if (concedido) mostrarDireccionImpresora();
+                else mensaje("Concede el permiso de dispositivos cercanos para conectar la impresora.");
+            });
+
+    private final ActivityResultLauncher<String> permisoImpresoraGuardada = registerForActivityResult(
+            new ActivityResultContracts.RequestPermission(), concedido -> {
+                if (binding == null) return;
+                if (concedido) imprimirConMxwGuardada();
+                else mensaje("Concede el permiso de dispositivos cercanos para conectar la impresora.");
+            });
 
     @Nullable
     @Override
@@ -98,8 +136,10 @@ public class VentaRegistradaFragment extends Fragment {
         }
 
         float densidad = getResources().getDisplayMetrics().density;
-        binding.ticket.setBackground(new PapelTicket(color(R.attr.colorSuperficie), 0x33141228, densidad));
-        mostrarTicket(Sesion.getOptica());
+        binding.ticket.setBackground(new PapelTicket(Color.WHITE, 0x33141228, densidad));
+        binding.tvSubtitulo.setText("Folio " + texto(venta.folio) + " · " + fechaLarga(venta));
+        disenoTicket = new TicketPdf.Diseno(Sesion.getOptica(), venta);
+        binding.ticket.mostrar(disenoTicket);
 
         binding.btnWhatsApp.setOnClickListener(v -> enviarPorWhatsApp());
         binding.btnImprimir.setOnClickListener(v -> imprimir());
@@ -109,82 +149,6 @@ public class VentaRegistradaFragment extends Fragment {
 
         if (Animaciones.entrada(this, binding.encabezado, binding.ticket)) {
             Animaciones.subir(binding.pie, 40 * densidad, 260);
-        }
-    }
-
-    // ---------------- Vista previa ----------------
-
-    private void mostrarTicket(Optica o) {
-        binding.tvSubtitulo.setText("Folio " + texto(venta.folio) + " · " + fechaLarga(venta));
-
-        Bitmap logo = Imagenes.decodificar(o.logoUrl);
-        if (logo != null) {
-            binding.ivLogo.setImageBitmap(logo);
-            ImageViewCompat.setImageTintList(binding.ivLogo, null);
-        }
-        binding.tvOptica.setText(texto(o.nombre));
-        StringBuilder datos = new StringBuilder(texto(o.direccion));
-        if (!texto(o.estado).isEmpty()) datos.append(datos.length() > 0 ? ", " : "").append(o.estado.trim());
-        if (!texto(o.telefono).isEmpty()) {
-            datos.append(datos.length() > 0 ? " · " : "").append(Formato.telefono(o.telefono));
-        }
-        binding.tvDatosOptica.setText(datos);
-        binding.tvDatosOptica.setVisibility(datos.length() > 0 ? View.VISIBLE : View.GONE);
-
-        binding.tvCliente.setText(texto(venta.pacienteNombre));
-        binding.tvAtendio.setText(texto(venta.vendedorNombre));
-        binding.filaAtendio.setVisibility(texto(venta.vendedorNombre).isEmpty() ? View.GONE : View.VISIBLE);
-
-        LayoutInflater inflater = getLayoutInflater();
-        binding.llRenglones.removeAllViews();
-        for (ItemVenta i : venta.items) {
-            ItemTicketRenglonBinding r = ItemTicketRenglonBinding.inflate(inflater, binding.llRenglones, true);
-            r.tvNombre.setText(i.nombre);
-            r.tvDetalle.setText(i.cantidad + " × " + Formato.moneda(i.precio));
-            r.tvImporte.setText(Formato.moneda(i.subtotal()));
-        }
-
-        binding.tvTotal.setText(Formato.moneda(venta.total));
-        boolean conSaldo = venta.saldo > 0;
-        binding.tvPagoEtiqueta.setText((conSaldo ? "Anticipo · " : "Pagado · ") + texto(venta.metodoPago));
-        binding.tvPago.setText(Formato.moneda(venta.anticipo));
-        if (venta.recibido > 0) {
-            binding.filaCambio.setVisibility(View.VISIBLE);
-            binding.tvRecibido.setText("Recibido " + Formato.moneda(venta.recibido));
-            binding.tvCambio.setText("Cambio " + Formato.moneda(venta.cambio));
-        }
-        binding.filaSaldo.setVisibility(conSaldo ? View.VISIBLE : View.GONE);
-        binding.tvSaldo.setText(Formato.moneda(venta.saldo));
-
-        // Orden y QR
-        if (!venta.tieneOrden() && !venta.tieneSeguimiento()) return;
-        binding.bloqueSeguimiento.setVisibility(View.VISIBLE);
-        if (venta.tieneOrden()) {
-            binding.tvOrden.setText("Orden " + venta.ordenFolio
-                    + (texto(venta.ordenDescripcion).isEmpty() ? "" : " · " + venta.ordenDescripcion));
-            if (venta.fechaEntrega != null) {
-                binding.tvEntrega.setText("Tus lentes estarán listos el "
-                        + new SimpleDateFormat("d 'de' MMMM", MX).format(venta.fechaEntrega));
-            } else {
-                binding.tvEntrega.setVisibility(View.GONE);
-            }
-        } else {
-            binding.tvOrden.setText("Seguimiento del saldo");
-            binding.tvEntrega.setVisibility(View.GONE);
-        }
-        // Siempre negro sobre blanco (también en modo oscuro): algunas cámaras no leen QR invertidos
-        Bitmap qr = venta.tieneSeguimiento()
-                ? Qr.imagen(Seguimientos.url(venta.seguimiento), (int) (96 * getResources().getDisplayMetrics().density),
-                0xFF111111, 0xFFFFFFFF)
-                : null;
-        if (qr != null) {
-            binding.ivQr.setImageBitmap(qr);
-            binding.tvQrLeyenda.setText(venta.tieneOrden()
-                    ? "Escanea con la cámara para ver el estado de tu pedido" + (conSaldo ? " y tu saldo." : ".")
-                    : "Escanea con la cámara para consultar tu saldo.");
-        } else {
-            binding.ivQr.setVisibility(View.GONE);
-            binding.tvQrLeyenda.setText("Presenta este ticket para recoger tus lentes.");
         }
     }
 
@@ -201,7 +165,7 @@ public class VentaRegistradaFragment extends Fragment {
     private TicketPdf.Archivo ticket() {
         if (ticket != null && ticket.pdf.exists()) return ticket;
         try {
-            ticket = TicketPdf.crear(requireContext(), Sesion.getOptica(), venta);
+            ticket = TicketPdf.crear(requireContext(), disenoTicket);
         } catch (IOException e) {
             mensaje("No se pudo crear el ticket: " + e.getMessage());
             return null;
@@ -274,6 +238,180 @@ public class VentaRegistradaFragment extends Fragment {
     }
 
     private void imprimir() {
+        Context contexto = requireContext();
+        boolean guardada = !Preferencias.getImpresoraMxw(contexto).isEmpty();
+        HojaOpciones hoja = HojaOpciones.con(contexto, "Imprimir ticket");
+        if (guardada) {
+            hoja.opcion(R.drawable.ic_imprimir, "Imprimir en mi MXW-W5",
+                    "Conectar a la impresora guardada", this::imprimirConMxwGuardada);
+        }
+        hoja.opcion(R.drawable.ic_imprimir, guardada ? "Buscar otra MXW-W5" : "MXW-W5 por Bluetooth",
+                        "Buscar impresoras cercanas", this::imprimirMxw)
+                .opcion(R.drawable.ic_imprimir, "Conectar MXW-W5 por dirección",
+                        "Introduce la dirección Bluetooth que aparece en nRF Connect", this::pedirDireccionImpresora)
+                .opcion(R.drawable.ic_imprimir, "Impresión de Android",
+                        "Otras impresoras y Guardar como PDF", this::imprimirConAndroid)
+                .mostrar();
+    }
+
+    private boolean tienePermisosImpresora() {
+        for (String permiso : ImpresoraMxw.permisos()) {
+            if (ContextCompat.checkSelfPermission(requireContext(), permiso)
+                    != PackageManager.PERMISSION_GRANTED) return false;
+        }
+        return true;
+    }
+
+    private void imprimirMxw() {
+        if (binding == null || trabajoImpresora != null) return;
+        if (tienePermisosImpresora()) buscarImpresoras();
+        else permisosImpresora.launch(ImpresoraMxw.permisos());
+    }
+
+    private void buscarImpresoras() {
+        if (binding == null || trabajoImpresora != null) return;
+        Context app = requireContext().getApplicationContext();
+        trabajoBluetooth("Buscando MXW-W5…", () -> ImpresoraMxw.buscar(app), this::elegirImpresora);
+    }
+
+    private void elegirImpresora(List<BluetoothDevice> dispositivos) {
+        HojaOpciones hoja = HojaOpciones.con(requireContext(),
+                dispositivos.isEmpty() ? "No encontré MXW-W5" : "Elige la impresora");
+        if (dispositivos.isEmpty()) {
+            hoja.subtitulo("Enciéndela y pulsa DISCONNECT en nRF Connect si está conectada.");
+            hoja.opcion(R.drawable.ic_imprimir, "Volver a buscar", this::imprimirMxw);
+        }
+        for (BluetoothDevice dispositivo : dispositivos) {
+            hoja.opcion(R.drawable.ic_imprimir, ImpresoraMxw.MODELO, dispositivo.getAddress(),
+                    () -> enviarTicketMxw(dispositivo));
+        }
+        hoja.opcion(R.drawable.ic_imprimir, "Conectar por dirección", this::pedirDireccionImpresora);
+        hoja.mostrar();
+    }
+
+    private boolean faltaPermisoConexionImpresora() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                && ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.BLUETOOTH_CONNECT)
+                != PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void imprimirConMxwGuardada() {
+        if (binding == null || trabajoImpresora != null) return;
+        if (faltaPermisoConexionImpresora()) {
+            permisoImpresoraGuardada.launch(Manifest.permission.BLUETOOTH_CONNECT);
+            return;
+        }
+        Context contexto = requireContext();
+        String direccion = Preferencias.getImpresoraMxw(contexto);
+        if (direccion.isEmpty()) {
+            imprimirMxw();
+            return;
+        }
+        try {
+            enviarTicketMxw(ImpresoraMxw.porDireccion(contexto, direccion));
+        } catch (IllegalArgumentException e) {
+            mensaje("La dirección guardada no es válida. Busca la impresora otra vez.");
+        } catch (IOException e) {
+            mensaje(e.getMessage());
+        } catch (SecurityException e) {
+            mensaje("Concede el permiso de dispositivos cercanos para conectar la impresora.");
+        }
+    }
+
+    private void pedirDireccionImpresora() {
+        if (binding == null || trabajoImpresora != null) return;
+        if (faltaPermisoConexionImpresora()) {
+            permisoConexionImpresora.launch(Manifest.permission.BLUETOOTH_CONNECT);
+        } else {
+            mostrarDireccionImpresora();
+        }
+    }
+
+    private void mostrarDireccionImpresora() {
+        Context contexto = requireContext();
+        EditText campo = new EditText(contexto);
+        campo.setSingleLine(true);
+        campo.setHint("00:00:00:00:00:00");
+        campo.setContentDescription("Dirección Bluetooth de la impresora");
+        FrameLayout marco = new FrameLayout(contexto);
+        int margen = Math.round(24 * contexto.getResources().getDisplayMetrics().density);
+        marco.setPadding(margen, 0, margen, 0);
+        marco.addView(campo);
+        AlertDialog dialogo = new MaterialAlertDialogBuilder(contexto)
+                .setTitle("Dirección de la MXW-W5")
+                .setMessage("Escribe la dirección Bluetooth que aparece debajo del nombre de la impresora.")
+                .setView(marco)
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton("Conectar e imprimir", null)
+                .show();
+        dialogo.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            if (binding == null) {
+                dialogo.dismiss();
+                return;
+            }
+            try {
+                BluetoothDevice dispositivo = ImpresoraMxw.porDireccion(contexto, campo.getText().toString());
+                dialogo.dismiss();
+                enviarTicketMxw(dispositivo);
+            } catch (IllegalArgumentException e) {
+                campo.setError(e.getMessage());
+            } catch (IOException e) {
+                mensaje(e.getMessage());
+            } catch (SecurityException e) {
+                mensaje("Concede el permiso de dispositivos cercanos para conectar la impresora.");
+            }
+        });
+    }
+
+    private void enviarTicketMxw(BluetoothDevice dispositivo) {
+        if (binding == null || trabajoImpresora != null) return;
+        TicketPdf.Archivo t = ticket();
+        if (t == null) return;
+        Context app = requireContext().getApplicationContext();
+        TicketPdf.Diseno diseno = disenoTicket;
+        trabajoBluetooth("Enviando ticket a MXW-W5…", () -> {
+            boolean confirmado = ImpresoraMxw.imprimir(app, dispositivo, diseno);
+            // Para llegar aquí la MXW-W5 aceptó el trabajo y se enviaron los píxeles.
+            // Algunos modelos omiten la confirmación del papel al terminar.
+            Preferencias.guardarImpresoraMxw(app, dispositivo.getAddress());
+            return confirmado;
+        }, confirmado -> mensaje(confirmado ? "Ticket impreso"
+                        : "La impresora no confirmó el resultado. Revisa el papel antes de volver a imprimir."));
+    }
+
+    private <T> void trabajoBluetooth(String aviso, Callable<T> trabajo, Consumer<T> terminado) {
+        FragmentVentaRegistradaBinding vista = binding;
+        vista.btnImprimir.setEnabled(false);
+        mensaje(aviso);
+        trabajoImpresora = HILO_IMPRESION.submit(() -> {
+            try {
+                T resultado = trabajo.call();
+                principal.post(() -> {
+                    if (terminarTrabajoBluetooth(vista)) terminado.accept(resultado);
+                });
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (Exception e) {
+                principal.post(() -> {
+                    if (!terminarTrabajoBluetooth(vista)) return;
+                    if (e instanceof SecurityException) {
+                        mensaje("Se necesita permiso de Bluetooth para usar la impresora.");
+                    } else {
+                        mensaje(e instanceof IOException ? e.getMessage() : "No se pudo usar la impresora.");
+                    }
+                });
+            }
+        });
+    }
+
+    private boolean terminarTrabajoBluetooth(FragmentVentaRegistradaBinding vista) {
+        if (binding != vista) return false;
+        trabajoImpresora = null;
+        vista.btnImprimir.setEnabled(true);
+        return true;
+    }
+
+    private void imprimirConAndroid() {
         TicketPdf.Archivo t = ticket();
         if (t == null) return;
         Impresion.imprimir(requireContext(), t.pdf, "Ticket " + texto(venta.folio), t.altoPuntos);
@@ -329,12 +467,6 @@ public class VentaRegistradaFragment extends Fragment {
 
     // ---------------- Utilidades ----------------
 
-    private int color(@AttrRes int atributo) {
-        TypedValue valor = new TypedValue();
-        requireContext().getTheme().resolveAttribute(atributo, valor, true);
-        return valor.data;
-    }
-
     private static String texto(@Nullable String s) {
         return s == null ? "" : s.trim();
     }
@@ -345,6 +477,10 @@ public class VentaRegistradaFragment extends Fragment {
 
     @Override
     public void onDestroyView() {
+        if (trabajoImpresora != null) {
+            trabajoImpresora.cancel(true);
+            trabajoImpresora = null;
+        }
         super.onDestroyView();
         binding = null;
     }
