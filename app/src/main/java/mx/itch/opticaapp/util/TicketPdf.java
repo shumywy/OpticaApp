@@ -10,6 +10,7 @@ import android.graphics.Paint;
 import android.graphics.Picture;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.pdf.PdfDocument;
 
 import androidx.annotation.Nullable;
@@ -23,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
+import mx.itch.opticaapp.R;
 import mx.itch.opticaapp.data.Seguimientos;
 import mx.itch.opticaapp.model.ItemVenta;
 import mx.itch.opticaapp.model.Optica;
@@ -63,21 +65,23 @@ public final class TicketPdf {
         private final Optica optica;
         private final Venta venta;
         @Nullable private final Bitmap logo;
+        @Nullable private final Bitmap iconoApp;
         @Nullable private final BitMatrix qr;
 
-        public Diseno(Optica optica, Venta venta) {
+        public Diseno(Context contexto, Optica optica, Venta venta) {
             this.optica = optica;
             this.venta = venta;
             logo = Imagenes.decodificar(optica.logoUrl);
+            iconoApp = crearIconoApp(contexto);
             qr = venta.tieneSeguimiento() ? Qr.matriz(Seguimientos.url(venta.seguimiento)) : null;
             Lienzo medida = new Lienzo(null);
-            contenido(medida, optica, venta, logo, qr);
+            contenido(medida, optica, venta, logo, iconoApp, qr);
             alto = (int) Math.ceil(medida.y + 22);
             descripcion = medida.descripcion.toString();
         }
 
         public void dibujar(Canvas canvas) {
-            contenido(new Lienzo(canvas), optica, venta, logo, qr);
+            contenido(new Lienzo(canvas), optica, venta, logo, iconoApp, qr);
         }
 
         public byte[] rasterizar() throws IOException, InterruptedException {
@@ -147,7 +151,29 @@ public final class TicketPdf {
         return new Archivo(archivo, alto);
     }
 
-    private static void contenido(Lienzo l, Optica o, Venta v, @Nullable Bitmap logo, @Nullable BitMatrix qr) {
+    @Nullable
+    private static Bitmap crearIconoApp(Context contexto) {
+        // Es el mismo dibujo de lentes que utiliza el icono adaptativo del lanzador.
+        Drawable lentes = contexto.getDrawable(R.drawable.ic_launcher_foreground);
+        if (lentes == null) return null;
+        int lado = 36;
+        Bitmap icono = Bitmap.createBitmap(lado, lado, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(icono);
+        Paint borde = new Paint(Paint.ANTI_ALIAS_FLAG);
+        borde.setColor(Color.BLACK);
+        borde.setStyle(Paint.Style.STROKE);
+        borde.setStrokeWidth(2);
+        canvas.drawCircle(lado / 2f, lado / 2f, lado / 2f - 2, borde);
+        // El vector incluye el espacio de seguridad del icono adaptativo.
+        lentes = lentes.mutate();
+        lentes.setTint(Color.BLACK);
+        lentes.setBounds(-18, -18, lado + 18, lado + 18);
+        lentes.draw(canvas);
+        return icono;
+    }
+
+    private static void contenido(Lienzo l, Optica o, Venta v, @Nullable Bitmap logo,
+                                  @Nullable Bitmap iconoApp, @Nullable BitMatrix qr) {
         l.logo(logo);
         l.fuente(Typeface.DEFAULT_BOLD, 30);
         String nombre = texto(o.nombre);
@@ -205,6 +231,7 @@ public final class TicketPdf {
         l.centro("GRACIAS POR TU COMPRA");
         l.fuente(NEGRITA, CHICA);
         l.centro("Este comprobante no es una factura.");
+        l.firmaApp(iconoApp);
     }
 
     private static String texto(@Nullable String s) {
@@ -378,6 +405,25 @@ public final class TicketPdf {
                 canvas.drawBitmap(logo, null, new RectF(x, y, x + ancho, y + alto), pintura);
             }
             y += alto + 8;
+        }
+
+        void firmaApp(@Nullable Bitmap icono) {
+            String firma = "Generado con Óptica App";
+            y += 12;
+            if (icono == null) {
+                centro(firma);
+                return;
+            }
+            anotar(firma);
+            if (canvas != null) {
+                float anchoTotal = icono.getWidth() + 8 + tinta.measureText(firma);
+                float x = (ANCHO_TERMICO - anchoTotal) / 2;
+                canvas.drawBitmap(icono, null, new RectF(x, y, x + icono.getWidth(), y + icono.getHeight()), null);
+                Paint.FontMetrics metricas = tinta.getFontMetrics();
+                float base = y + (icono.getHeight() - metricas.ascent - metricas.descent) / 2f;
+                dibujar(firma, x + icono.getWidth() + 8, base, Paint.Align.LEFT);
+            }
+            y += icono.getHeight();
         }
 
         void qr(BitMatrix matriz) {

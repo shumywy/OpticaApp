@@ -138,7 +138,7 @@ public class VentaRegistradaFragment extends Fragment {
         float densidad = getResources().getDisplayMetrics().density;
         binding.ticket.setBackground(new PapelTicket(Color.WHITE, 0x33141228, densidad));
         binding.tvSubtitulo.setText("Folio " + texto(venta.folio) + " · " + fechaLarga(venta));
-        disenoTicket = new TicketPdf.Diseno(Sesion.getOptica(), venta);
+        disenoTicket = new TicketPdf.Diseno(requireContext(), Sesion.getOptica(), venta);
         binding.ticket.mostrar(disenoTicket);
 
         binding.btnWhatsApp.setOnClickListener(v -> enviarPorWhatsApp());
