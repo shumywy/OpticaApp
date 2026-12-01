@@ -87,6 +87,10 @@ public final class Pdf {
             l.add(new Linea(i.cantidad + "       " + i.nombre + "   " + Formato.moneda(i.subtotal()), false, 12));
         }
         l.add(new Linea("", false, 12));
+        if (v.tieneIvaDesglosado()) {
+            l.add(new Linea("Subtotal: " + Formato.moneda(v.subtotalSinIva), false, 12));
+            l.add(new Linea(TotalesVenta.etiquetaIva(v.tasaIva) + ": " + Formato.moneda(v.iva), false, 12));
+        }
         l.add(new Linea("Total: " + Formato.moneda(v.total), true, 13));
         l.add(new Linea("Anticipo (" + v.metodoPago + "): " + Formato.moneda(v.anticipo), false, 12));
         l.add(new Linea("Saldo pendiente: " + Formato.moneda(v.saldo), true, 12));

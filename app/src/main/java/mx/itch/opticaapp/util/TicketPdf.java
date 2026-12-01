@@ -66,22 +66,23 @@ public final class TicketPdf {
         private final Venta venta;
         @Nullable private final Bitmap logo;
         @Nullable private final Bitmap iconoApp;
-        @Nullable private final BitMatrix qr;
+        @Nullable private final BitMatrix qrSeguimiento;
 
         public Diseno(Context contexto, Optica optica, Venta venta) {
             this.optica = optica;
             this.venta = venta;
             logo = Imagenes.decodificar(optica.logoUrl);
             iconoApp = crearIconoApp(contexto);
-            qr = venta.tieneSeguimiento() ? Qr.matriz(Seguimientos.url(venta.seguimiento)) : null;
+            String token = texto(venta.seguimiento);
+            qrSeguimiento = token.isEmpty() ? null : Qr.matriz(Seguimientos.url(token));
             Lienzo medida = new Lienzo(null);
-            contenido(medida, optica, venta, logo, iconoApp, qr);
+            contenido(medida, optica, venta, logo, iconoApp, qrSeguimiento);
             alto = (int) Math.ceil(medida.y + 22);
             descripcion = medida.descripcion.toString();
         }
 
         public void dibujar(Canvas canvas) {
-            contenido(new Lienzo(canvas), optica, venta, logo, iconoApp, qr);
+            contenido(new Lienzo(canvas), optica, venta, logo, iconoApp, qrSeguimiento);
         }
 
         public byte[] rasterizar() throws IOException, InterruptedException {
@@ -173,7 +174,7 @@ public final class TicketPdf {
     }
 
     private static void contenido(Lienzo l, Optica o, Venta v, @Nullable Bitmap logo,
-                                  @Nullable Bitmap iconoApp, @Nullable BitMatrix qr) {
+                                  @Nullable Bitmap iconoApp, @Nullable BitMatrix qrSeguimiento) {
         l.logo(logo);
         l.fuente(Typeface.DEFAULT_BOLD, 30);
         String nombre = texto(o.nombre);
@@ -193,6 +194,11 @@ public final class TicketPdf {
 
         l.productos(v.items);
         l.separador(false);
+        if (v.tieneIvaDesglosado()) {
+            l.fuente(NEGRITA, CUERPO);
+            l.par("SUBTOTAL", Formato.moneda(v.subtotalSinIva));
+            l.par(TotalesVenta.etiquetaIva(v.tasaIva), Formato.moneda(v.iva));
+        }
         l.fuente(NEGRITA, 27);
         l.par("TOTAL", Formato.moneda(v.total));
         l.fuente(NEGRITA, CUERPO);
@@ -208,22 +214,13 @@ public final class TicketPdf {
             l.par("SALDO PENDIENTE", Formato.moneda(v.saldo));
         }
 
-        if (v.tieneOrden() || qr != null) {
+        if (v.tieneOrden()) {
             l.separador(false);
             l.fuente(NEGRITA, CUERPO);
-            if (v.tieneOrden()) {
-                l.par("ORDEN", texto(v.ordenFolio));
-                if (!texto(v.ordenDescripcion).isEmpty()) l.izquierda("Trabajo: " + texto(v.ordenDescripcion));
-                if (v.fechaEntrega != null) l.par("ENTREGA EST.", Fechas.corta(v.fechaEntrega));
-                l.izquierda("Presenta este ticket para recoger tus lentes.");
-            }
-            if (qr != null) {
-                l.qr(qr);
-                l.fuente(NEGRITA, CHICA);
-                l.centro(v.tieneOrden()
-                        ? (v.saldo > 0 ? "Consulta tu orden y tu saldo" : "Consulta el estado de tu orden")
-                        : "Consulta tu saldo");
-            }
+            l.par("ORDEN", texto(v.ordenFolio));
+            if (!texto(v.ordenDescripcion).isEmpty()) l.izquierda("Trabajo: " + texto(v.ordenDescripcion));
+            if (v.fechaEntrega != null) l.par("ENTREGA EST.", Fechas.corta(v.fechaEntrega));
+            l.izquierda("Presenta este ticket para recoger tus lentes.");
         }
 
         l.separador(false);
@@ -231,6 +228,10 @@ public final class TicketPdf {
         l.centro("GRACIAS POR TU COMPRA");
         l.fuente(NEGRITA, CHICA);
         l.centro("Este comprobante no es una factura.");
+        if (qrSeguimiento != null) {
+            l.qr(qrSeguimiento);
+            l.centro(v.tieneOrden() ? "Escanea para consultar tu pedido" : "Escanea para consultar tu saldo");
+        }
         l.firmaApp(iconoApp);
     }
 
@@ -407,6 +408,20 @@ public final class TicketPdf {
             y += alto + 8;
         }
 
+        void qr(BitMatrix matriz) {
+            int margenModulos = 4;
+            int modulos = matriz.getWidth() + 2 * margenModulos;
+            int escala = Math.max(1, 220 / modulos);
+            int margen = margenModulos * escala;
+            int lado = matriz.getWidth() * escala;
+            int x = (ANCHO_TERMICO - lado) / 2;
+            int arriba = (int) Math.ceil(y) + margen;
+            if (canvas != null) {
+                Qr.dibujar(canvas, matriz, x, arriba, lado, Color.BLACK);
+            }
+            y = arriba + lado + margen;
+        }
+
         void firmaApp(@Nullable Bitmap icono) {
             String firma = "Generado con Óptica App";
             y += 12;
@@ -424,15 +439,6 @@ public final class TicketPdf {
                 dibujar(firma, x + icono.getWidth() + 8, base, Paint.Align.LEFT);
             }
             y += icono.getHeight();
-        }
-
-        void qr(BitMatrix matriz) {
-            int modulos = matriz.getWidth();
-            int pixel = Math.max(1, 176 / (modulos + 8));
-            int lado = modulos * pixel;
-            float arriba = (float) Math.ceil(y) + 4 * pixel;
-            if (canvas != null) Qr.dibujar(canvas, matriz, (ANCHO_TERMICO - lado) / 2, arriba, lado, Color.BLACK);
-            y = arriba + lado + 4 * pixel;
         }
 
         private List<String> envolver(String texto, float espacio) {

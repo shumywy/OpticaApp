@@ -22,10 +22,6 @@ public class Seguimiento {
     public String folio;
     /** Folio de la orden de laboratorio ("L-000045"), o vacío si la venta no llevó orden. */
     public String ordenFolio;
-    /** Nombre abreviado: "María F. L.". */
-    public String cliente;
-    /** Trabajo para el laboratorio ("Mica progresiva AR"). */
-    public String trabajo;
     /** ENVIADO, EN_PROCESO, RECIBIDO o ENTREGADO; vacío si no hay orden. */
     public String estatus;
 

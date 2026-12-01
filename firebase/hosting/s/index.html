@@ -171,7 +171,6 @@
     <section class="tarjeta" aria-live="polite">
       <div class="folio">
         <div><small>Ticket</small><br><strong id="folio">—</strong></div>
-        <span class="pildora marca" id="cliente" hidden></span>
       </div>
 
       <div class="estatus">
@@ -294,8 +293,6 @@
     $('datosOptica').hidden = !datos;
 
     $('folio').textContent = s.folio || '—';
-    $('cliente').textContent = s.cliente || '';
-    $('cliente').hidden = !s.cliente;
 
     var indice = -1;
     ETAPAS.forEach(function (e, i) { if (e.clave === s.estatus) indice = i; });
@@ -307,10 +304,10 @@
       $('estatusTitulo').textContent = e.titulo;
       $('estatusTexto').textContent = e.texto;
       $('trabajo').innerHTML = '';
-      if (s.trabajo || s.ordenFolio) {
+      if (s.ordenFolio) {
         var b = document.createElement('b');
-        b.textContent = s.trabajo || 'Lentes';
-        $('trabajo').append('Orden ' + (s.ordenFolio || '') + ' · ', b);
+        b.textContent = s.ordenFolio;
+        $('trabajo').append('Orden ', b);
         $('trabajo').hidden = false;
       }
       var lista = $('etapas');

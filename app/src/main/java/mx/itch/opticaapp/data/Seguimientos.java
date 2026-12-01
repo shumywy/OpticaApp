@@ -15,7 +15,6 @@ import mx.itch.opticaapp.model.Optica;
 import mx.itch.opticaapp.model.Orden;
 import mx.itch.opticaapp.model.Seguimiento;
 import mx.itch.opticaapp.model.Venta;
-import mx.itch.opticaapp.util.Formato;
 
 /**
  * Seguimiento público del pedido: el QR del ticket abre https://{proyecto}.web.app/s/{token},
@@ -64,20 +63,17 @@ public final class Seguimientos {
         }
         s.opticaDireccion = direccion;
         s.folio = v.folio;
-        s.cliente = Formato.nombreCorto(v.pacienteNombre);
         s.fechaVenta = v.fecha;
         s.total = v.total;
         s.anticipo = v.anticipo;
         s.saldo = v.saldo;
         if (orden != null) {
             s.ordenFolio = orden.folio;
-            s.trabajo = orden.descripcion;
             s.estatus = orden.estatus;
             s.fechaEntrega = orden.fechaEntrega;
             s.fechaEnvio = orden.fechaEnvio;
         } else {
             s.ordenFolio = "";
-            s.trabajo = "";
             s.estatus = "";
         }
         return s;

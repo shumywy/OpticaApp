@@ -23,6 +23,10 @@ public class Venta implements Serializable {
     public String pacienteId;
     public String pacienteNombre;
     public List<ItemVenta> items = new ArrayList<>();
+    /** Desglose de ventas nuevas. En ventas anteriores estos campos pueden estar ausentes. */
+    public Double subtotalSinIva;
+    public Double iva;
+    public Integer tasaIva;
     public double total;
     public double anticipo;
     public double saldo;
@@ -45,6 +49,10 @@ public class Venta implements Serializable {
     public String seguimiento;
 
     public Venta() {
+    }
+
+    public boolean tieneIvaDesglosado() {
+        return subtotalSinIva != null && iva != null && tasaIva != null;
     }
 
     public boolean tieneOrden() {

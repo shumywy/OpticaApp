@@ -51,6 +51,7 @@ import mx.itch.opticaapp.util.Animaciones;
 import mx.itch.opticaapp.util.Campos;
 import mx.itch.opticaapp.util.Fechas;
 import mx.itch.opticaapp.util.Formato;
+import mx.itch.opticaapp.util.TotalesVenta;
 import mx.itch.opticaapp.util.Validaciones;
 
 /**
@@ -343,25 +344,20 @@ public class VentaFragment extends Fragment {
         actualizarTotales();
     }
 
-    private double total() {
-        double total = 0;
-        for (ItemVenta i : carrito) {
-            total += i.subtotal();
-        }
-        return total;
-    }
-
     /** Anticipo escrito; si el campo está vacío se toma como pago completo. */
-    private Double anticipo() {
+    private Double anticipo(double total) {
         String escrito = binding.etAnticipo.getText().toString().trim();
-        if (escrito.isEmpty()) return total();
+        if (escrito.isEmpty()) return total;
         return Formato.leerNumero(escrito);
     }
 
     private void actualizarTotales() {
         if (binding == null) return;
-        double total = total();
-        Double anticipo = anticipo();
+        TotalesVenta importes = TotalesVenta.calcular(carrito);
+        double total = importes.total;
+        Double anticipo = anticipo(total);
+        binding.tvImpuestos.setText(getString(R.string.venta_desglose_iva,
+                Formato.moneda(importes.subtotal), TotalesVenta.TASA_IVA, Formato.moneda(importes.iva)));
         binding.tvTotal.setText(Formato.moneda(total));
         binding.tvCarritoVacio.setVisibility(carrito.isEmpty() ? View.VISIBLE : View.GONE);
         if (anticipo == null) {
@@ -385,7 +381,8 @@ public class VentaFragment extends Fragment {
             mensaje("Agrega al menos un producto");
             return;
         }
-        double total = total();
+        TotalesVenta importes = TotalesVenta.calcular(carrito);
+        double total = importes.total;
         String anticipoTexto = binding.etAnticipo.getText().toString();
         String errorAnticipo = Validaciones.importe(anticipoTexto, total);
         Double escrito = Formato.leerNumero(anticipoTexto);
@@ -396,7 +393,7 @@ public class VentaFragment extends Fragment {
             Campos.error(binding.etAnticipo, errorAnticipo);
             return;
         }
-        double anticipo = anticipo();
+        double anticipo = anticipo(total);
         boolean conPaciente = binding.spPaciente.getSelectedItemPosition() > 0;
 
         // Efectivo recibido (opcional): no puede ser menos de lo que se paga ahora
@@ -454,6 +451,9 @@ public class VentaFragment extends Fragment {
             venta.pacienteNombre = PUBLICO_GENERAL;
         }
         venta.items = new ArrayList<>(carrito);
+        venta.subtotalSinIva = importes.subtotal;
+        venta.iva = importes.iva;
+        venta.tasaIva = TotalesVenta.TASA_IVA;
         venta.total = total;
         venta.anticipo = anticipo;
         venta.saldo = Math.round((total - anticipo) * 100) / 100.0;   // sin residuos de decimales

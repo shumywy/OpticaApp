@@ -49,4 +49,5 @@
         <item quantity="other">%d productos con pocas existencias</item>
     </plurals>
     <string name="insignia_mas_de_99">Más de 99</string>
+    <string name="venta_desglose_iva">Subtotal %1$s\nIVA (%2$d %%) %3$s</string>
 </resources>

@@ -68,7 +68,7 @@ import mx.itch.opticaapp.util.TicketPdf;
 /**
  * Se abre al cobrar: muestra el ticket tal como lo verá el cliente y permite mandarlo por
  * WhatsApp, imprimirlo (58 mm o cualquier impresora), guardarlo como PDF o empezar otra venta.
- * Si la venta lleva orden de laboratorio o saldo, el ticket trae un QR con el estado del pedido.
+ * Si la venta tiene seguimiento, se puede compartir su enlace desde las opciones.
  */
 public class VentaRegistradaFragment extends Fragment {
 
@@ -444,7 +444,7 @@ public class VentaRegistradaFragment extends Fragment {
                 })
                 .opcion(R.drawable.ic_documento, "Nota de venta tamaño carta", "El formato de antes, en hoja carta", this::notaCarta);
         if (venta.tieneSeguimiento()) {
-            hoja.opcion(R.drawable.ic_copiar, "Copiar enlace de seguimiento", "El mismo que abre el QR", () -> {
+            hoja.opcion(R.drawable.ic_copiar, "Copiar enlace de seguimiento", "Comparte el estado del pedido o el saldo", () -> {
                 ClipboardManager portapapeles = (ClipboardManager) requireContext().getSystemService(Context.CLIPBOARD_SERVICE);
                 if (portapapeles == null) return;
                 portapapeles.setPrimaryClip(ClipData.newPlainText("Seguimiento", Seguimientos.url(venta.seguimiento)));
